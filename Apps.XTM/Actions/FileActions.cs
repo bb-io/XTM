@@ -775,7 +775,11 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
                     foreach (var segment in unit.Segments)
                     {
                         if (unit.Quality.Score < unit.Quality.ScoreThreshold)
+                        {
                             segment.State = null;
+                            segment.TargetAttributes.RemoveAll(attribute => attribute.Name == "state");
+                            segment.TargetAttributes.Add(new XAttribute("state", "needs-translation"));
+                        }
                     }
                 }
 
@@ -829,9 +833,17 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
 
                     if (markSegmentsAsNotCompletedByStates.Count > 0)
                     {
-                        segment.State = markSegmentsAsNotCompletedByStates.Contains(originalState)
-                            ? null
-                            : SegmentState.Reviewed;
+                        if (markSegmentsAsNotCompletedByStates.Contains(originalState))
+                        {
+                            // Filters maps Initial to "new", but XTM requires "needs-translation" to unconfirm a completed segment.
+                            segment.State = null;
+                            segment.TargetAttributes.RemoveAll(attribute => attribute.Name == "state");
+                            segment.TargetAttributes.Add(new XAttribute("state", "needs-translation"));
+                        }
+                        else
+                        {
+                            segment.State = SegmentState.Reviewed;
+                        }
                     }
                 }
             }

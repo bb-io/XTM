@@ -286,7 +286,7 @@ public class InteroperableSegmentStatusTests
             <xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xtm="urn:xliff-xtm-extensions" xmlns:bb="https://blackbird.io/xliff/xtm-segment-mapping" version="1.2"><file original="native-upload-identifier" source-language="en" target-language="de" xtm:xliff-identifier="native"><body><group id="g1"/></body></file></xliff>
             """);
         var states = new string?[] { null, "new", "translated", "signed-off", "final" };
-        var expectedStates = markByState ? new string?[] { null, null, "signed-off", null, "signed-off" } : states;
+        var expectedStates = markByState ? new string?[] { "needs-translation", "needs-translation", "signed-off", "needs-translation", "signed-off" } : states;
         var group = original.Descendants(Native + "group").Single();
         for (var index = 0; index < states.Length; index++)
         {
