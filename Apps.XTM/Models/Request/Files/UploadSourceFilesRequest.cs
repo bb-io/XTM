@@ -33,6 +33,9 @@ public class UploadSourceFilesRequest
     public void Validate()
     {
         int filesCount = Files.Count;
+        
+        if (Files.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != filesCount)
+            throw new PluginMisconfigurationException("Each file in the 'Files' input must have a unique name");
 
         if (TargetLanguages.Count != filesCount)
             throw new PluginMisconfigurationException(GenerateLengthErrorMessage("Target languages"));
