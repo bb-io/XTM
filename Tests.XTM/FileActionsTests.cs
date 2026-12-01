@@ -112,6 +112,29 @@ public class FileActionsTests : TestBaseMultipleConnections
             await Task.Delay(4000);
         }
     }
+    
+    [ContextDataSource(ConnectionTypes.Credentials), TestMethod]
+    public async Task UploadSourceFiles_IsSuccess(InvocationContext context)
+    {
+        // Arrange
+        var actions = new FileActions(context, FileManager);
+        var projectRequest = new ProjectRequest { ProjectId = "" };
+        var fileReference = new FileReference { Name = "sample.txt", ContentType = "text/plain" };
+        var fileRequest = new UploadSourceFilesRequest
+        {
+            Files = [fileReference, fileReference, fileReference],
+            TargetLanguages = ["", "", ""],
+            WorkflowIds = ["", "", ""],
+            Metadata = """{ "hello": "world" }"""
+        };
+
+        // Act
+        var response = await actions.UploadSourceFiles(projectRequest, fileRequest, new UploadSourceFileMatchRequest());
+
+        // Assert
+        PrintResult(response);
+        Assert.IsNotNull(response);
+    }
 
     [ContextDataSource, TestMethod]
     public async Task DownloadSourceFiles_IsSuccess(InvocationContext context)

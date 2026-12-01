@@ -27,6 +27,7 @@ using Newtonsoft.Json;
 using RestSharp;
 using System.Text;
 using System.Xml.Linq;
+using Blackbird.Applications.Sdk.Common.Files;
 
 namespace Apps.XTM.Actions;
 
@@ -559,18 +560,76 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
         var fileName = input.Name?.Trim() ?? input.File.Name ??
             throw new PluginMisconfigurationException("File name is required");
 
-        await using var fileStream = await fileManagementClient.DownloadAsync(input.File);
+        var fileBytes = await GetSourceFileBytes(input.File);
+        return await UploadSourceFileBytes(project, input, fileBytes, fileName, matchInput.GetMatchType());
+    }
+    
+    [Action("Upload source files", Description = "Upload multiple source files to a project")]
+    public async Task<CreateProjectResponse> UploadSourceFiles(
+        [ActionParameter] ProjectRequest project,
+        [ActionParameter] UploadSourceFilesRequest input,
+        [ActionParameter] UploadSourceFileMatchRequest matchInput)
+    {
+        input.Validate();
+        
+        var token = await Client.GetToken(Creds);
+        var request = new XTMRequest(new()
+        {
+            Url = Creds.Get(CredsNames.Url) + $"{ApiEndpoints.Projects}/{project.ProjectId}/files/sources/upload",
+            Method = Method.Post
+        }, token)
+        {
+            AlwaysMultipartFormData = true
+        };
+
+        if (matchInput.GetMatchType() is not null)
+            request.AddQueryParameter("matchType", matchInput.GetMatchType());
+
+        if (input.ReanalyseProject is "YES" or "NO")
+            request.AddQueryParameter("reanalyseProject", input.ReanalyseProject);
+
+        var files = input.Files;
+        for (int i = 0; i < files.Count; i++)
+        {
+            string prefix = $"files[{i}]";
+            string fileName = files[i].Name;
+
+            request.AddFile($"{prefix}.file", await GetSourceFileBytes(files[i]), fileName);
+            request.AddParameter($"{prefix}.name", fileName);
+            request.AddParameter($"{prefix}.targetLanguagesV2[0].code", input.TargetLanguages[i]);
+            request.AddParameter($"{prefix}.translationType", "TRANSLATE");
+
+            if (input.WorkflowIds is not null)
+                request.AddParameter($"{prefix}.targetLanguagesV2[0].workflowId", input.WorkflowIds[i]);
+
+            if (input.TagIds is not null)
+            {
+                int j = 0;
+                foreach (var value in input.TagIds)
+                    request.AddParameter($"{prefix}.tagIds[{j++}]", value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(input.Metadata))
+            {
+                request.AddParameter($"{prefix}.metadata", input.Metadata);
+                request.AddParameter($"{prefix}.metadataType", OnlySupportedMetadataType);
+            }
+        }
+        
+        return await ExecuteSourceUpload(request);
+    }
+    
+    private async Task<byte[]> GetSourceFileBytes(FileReference file)
+    {
+        await using var fileStream = await fileManagementClient.DownloadAsync(file);
         var fileBytes = await fileStream.GetByteData();
         using var seekableStream = new MemoryStream(fileBytes);
 
-        if (Xliff2Serializer.IsXliff2(seekableStream, out var xliffNode))
-        {
-            var transformation = Xliff2Serializer.Deserialize(xliffNode);
-            var xliffV12 = Xliff1Serializer.Serialize(transformation);
-            fileBytes = Encoding.UTF8.GetBytes(xliffV12);
-        }
+        if (!Xliff2Serializer.IsXliff2(seekableStream, out var xliffNode))
+            return fileBytes;
 
-        return await UploadSourceFileBytes(project, input, fileBytes, fileName, matchInput.GetMatchType());
+        var xliffV12 = Xliff1Serializer.Serialize(Xliff2Serializer.Deserialize(xliffNode));
+        return Encoding.UTF8.GetBytes(xliffV12);
     }
 
     internal async Task<CreateProjectResponse> UploadSourceFileBytes(
@@ -634,23 +693,25 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
         request.AddFile("files[0].file", fileBytes, fileName);
         request.AlwaysMultipartFormData = true;
 
-        try 
+        return await ExecuteSourceUpload(request);
+    }
+    
+    private async Task<CreateProjectResponse> ExecuteSourceUpload(XTMRequest request)
+    {
+        try
         {
             return await Client.ExecuteXtm<CreateProjectResponse>(request);
-        } 
-        catch (Exception e)
-        {
-            if (e.Message.Contains("Please wait for analysis"))
-            {
-                throw new PluginMisconfigurationException("File cannot be uploaded because the project is under analysis. " +
-                    "Consider using a Checkpoint, set the reanalize project optional input to false or adding retries in the error handling tab");
-            }
-            else
-            {
-                throw new PluginApplicationException(e.Message);
-            }
         }
-       
+        catch (Exception e) when (e.Message.Contains("Please wait for analysis"))
+        {
+            throw new PluginMisconfigurationException(
+                "File cannot be uploaded because the project is under analysis. " +
+                "Consider using a Checkpoint, set the reanalyze project optional input to false or add retries in the error handling tab");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            throw new PluginApplicationException(e.Message);
+        }
     }
 
     [Action("Upload reference file",
