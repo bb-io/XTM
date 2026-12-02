@@ -220,12 +220,39 @@ public class XTMClient : RestClient
         if (response.ContentType?.Contains("html") == true)
             throw new PluginApplicationException(ExtractHtmlErrorMessage(response.Content));
 
+        if (response.Content.TrimStart().StartsWith('['))
+            throw new PluginApplicationException(GetXtmArrayErrorMessage(response));
+
         var error = JsonConvert.DeserializeObject<ErrorResponse>(response.Content);
-        var message = (error?.Reason.TrimEnd('.') ?? response.StatusCode.ToString())
+        var message = (error?.Reason?.TrimEnd('.') ?? response.StatusCode.ToString())
                       + (error?.IncorrectParameters != null
                           ? ": " + error.IncorrectParameters.ToLower().Replace("_", " ") + "."
                           : ".");
         throw new PluginApplicationException($"Error: {message}");
+    }
+
+    private static string GetXtmArrayErrorMessage(RestResponse response)
+    {
+        try
+        {
+            var reasons = JsonConvert.DeserializeObject<List<ErrorResponse>>(response.Content!)?
+                .Select(e => e.Reason?.TrimEnd('.').Replace('_', ' ').ToLowerInvariant()
+                             + (e.IncorrectParameters != null
+                                 ? ": " + e.IncorrectParameters.ToLower().Replace("_", " ")
+                                 : string.Empty))
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Distinct()
+                .ToList();
+
+            if (reasons is { Count: > 0 })
+                return $"Error: {string.Join("; ", reasons)}.";
+        }
+        catch (JsonException)
+        {
+            // fall through to the generic message
+        }
+
+        return $"XTM returned {(int)response.StatusCode} ({response.StatusCode}): {response.Content}";
     }
 
     private static string ExtractHtmlErrorMessage(string htmlContent)
