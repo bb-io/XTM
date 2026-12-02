@@ -106,24 +106,43 @@ public class WorkflowActions(InvocationContext invocationContext) : XtmInvocable
     {
         var endpoint = $"{ApiEndpoints.Projects}/{inputProject.ProjectId}/workflow/assign";
 
+        if (!long.TryParse(assignmentRequest.UserId?.Trim(), out var userId))
+            throw new PluginMisconfigurationException("Invalid User ID");
+
         var requestBody = new[]
-    {
-        new
         {
-            user = new
+            new
             {
-                id = int.TryParse(assignmentRequest.UserId, out var parsedId) ? parsedId : throw new PluginMisconfigurationException("Invalid User ID"),
-                type = assignmentRequest.UserType ?? "INTERNAL_USER"
-            },
-            languages = assignmentRequest.Languages ?? new List<string>(),
-            stepNames = assignmentRequest.StepName ?? new List<string>(),
-            jobIds = assignmentRequest.JobIds ?? new List<string>(),
-            bundleIds = assignmentRequest.BundleIds ?? new List<string>()
-        }
-    };
+                user = new
+                {
+                    id = userId,
+                    type = assignmentRequest.UserType ?? "INTERNAL_USER"
+                },
+                languages = NullIfEmpty(assignmentRequest.Languages?.Select(x => x.Trim())),
+                referenceStepNames = NullIfEmpty(assignmentRequest.StepName?.Select(x => x.Trim())),
+                jobIds = NullIfEmpty(ParseIds(assignmentRequest.JobIds, "Job ID")),
+                bundleIds = NullIfEmpty(ParseIds(assignmentRequest.BundleIds, "Bundle ID"))
+            }
+        };
         var response = await Client.ExecuteXtmWithJson<WorkflowAssignmentResponse>(endpoint, Method.Post, requestBody, Creds);
 
         return response;
+    }
+
+    private static List<T>? NullIfEmpty<T>(IEnumerable<T>? values)
+    {
+        var list = values?.Where(x => x is not string s || !string.IsNullOrWhiteSpace(s)).ToList();
+        return list is { Count: > 0 } ? list : null;
+    }
+
+    private static List<long>? ParseIds(IEnumerable<string>? values, string name)
+    {
+        return values?
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => long.TryParse(x.Trim(), out var id)
+                ? id
+                : throw new PluginMisconfigurationException($"{name} '{x}' must be a number"))
+            .ToList();
     }
 
     [Action("Move jobs to next workflow step", Description = "Move jobs to the next workflow step in a project")]
