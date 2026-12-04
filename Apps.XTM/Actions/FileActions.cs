@@ -625,11 +625,27 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
         var fileBytes = await fileStream.GetByteData();
         using var seekableStream = new MemoryStream(fileBytes);
 
-        if (!Xliff2Serializer.IsXliff2(seekableStream, out var xliffNode))
+        if (Xliff2Serializer.IsXliff2(seekableStream, out var xliffNode))
+        {
+            var xliffV12 = Xliff1Serializer.Serialize(Xliff2Serializer.Deserialize(xliffNode));
+            return Encoding.UTF8.GetBytes(xliffV12);
+        }
+        
+        using var stream = new MemoryStream(fileBytes);
+        var loadResult = Transformation.Load(stream, file.Name, file.ContentType);
+        
+        if (!loadResult.Success || loadResult.WasBilingual)
             return fileBytes;
 
-        var xliffV12 = Xliff1Serializer.Serialize(Xliff2Serializer.Deserialize(xliffNode));
-        return Encoding.UTF8.GetBytes(xliffV12);
+        var sourceResult = loadResult.Source();
+        if (!sourceResult.Success)
+        {
+            InvocationContext.Logger?.LogInformation($"Not a Blackbird interoperable file: {sourceResult.Error}", []);
+            return fileBytes;
+        }
+
+        await using var cleanStream = sourceResult.Value.ToStream(MetadataHandling.Exclude);
+        return await cleanStream.GetByteData();
     }
 
     internal async Task<CreateProjectResponse> UploadSourceFileBytes(
