@@ -638,13 +638,17 @@ public class InteroperableActions(InvocationContext invocationContext, IFileMana
         var targetSources = sourceElements.Select(source => NormalizeElementContent(source)).ToArray();
         var forgivingSources = sources.Select(NormalizeMappingText).ToArray();
         var forgivingTargetSources = targetSources.Select(NormalizeMappingText).ToArray();
+        var codePositionSources = sources.Select(NormalizeMappingCodePositions).ToArray();
+        var codePositionTargetSources = targetSources.Select(NormalizeMappingCodePositions).ToArray();
         var hasSource = offlineUnits.Select(unit => unit.Element(Xliff1Serializer.XliffNs + "source") is not null).ToArray();
 
         bool SourcesMatch(int segment, int offset, int count) =>
             sourceElements[segment] is not null && hasSource.AsSpan(offset, count).IndexOf(false) < 0
             && (MatchesSplitContent(targetSources[segment], sources.AsSpan(offset, count))
                 || forgivingTargetSources[segment].Length > 0
-                    && MatchesSplitContent(forgivingTargetSources[segment], forgivingSources.AsSpan(offset, count)));
+                    && MatchesSplitContent(forgivingTargetSources[segment], forgivingSources.AsSpan(offset, count))
+                || codePositionTargetSources[segment].Length > 0
+                    && MatchesSplitContent(codePositionTargetSources[segment], codePositionSources.AsSpan(offset, count)));
 
         PluginApplicationException Mismatch(int segment, int offset, string reason) => new(
             $"Cannot align translatable segment {segment + 1} (target unit '{segments[segment].Parent?.Attribute("id")?.Value ?? "(missing ID)"}', "
@@ -729,16 +733,24 @@ public class InteroperableActions(InvocationContext invocationContext, IFileMana
             + $"{targetDifferences} offline units mapped to segments with target differences.");
     }
 
+    private const string HtmlTagPattern = "</?[A-Za-z][A-Za-z0-9:_-]*(?=[\\s/>])(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>";
+    private const string AngleBracketSpanPattern = "<[^<>]*>";
+
     private static string NormalizeMappingText(string content)
     {
-        // Comparison only. NormalizeElementContent has already removed native XLIFF code
-        // payloads. Decode once, strip markup and code markers, and collapse whitespace.
-        // Match quoted attributes as a whole, including '>' inside an attribute value.
-        var decoded = WebUtility.HtmlDecode(content);
-        var text = Regex.Replace(decoded, "</?[A-Za-z][A-Za-z0-9:_-]*(?=[\\s/>])(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>", "");
+        var text = Regex.Replace(WebUtility.HtmlDecode(content), HtmlTagPattern, "");
         text = text.Replace("\uE000", "").Replace("\uE001", "").Replace("\uE002", "");
-        return Regex.Replace(text, @"\s+", " ").Trim();
+        return CollapseWhitespace(text);
     }
+
+    private static string NormalizeMappingCodePositions(string content)
+    {
+        var text = Regex.Replace(WebUtility.HtmlDecode(content), $"{HtmlTagPattern}|{AngleBracketSpanPattern}", "\uE002");
+        text = text.Replace('\uE000', '\uE002').Replace('\uE001', '\uE002');
+        return CollapseWhitespace(text);
+    }
+
+    private static string CollapseWhitespace(string text) => Regex.Replace(text, @"\s+", " ").Trim();
 
     private static bool MatchesSplitContent(string content, ReadOnlySpan<string> pieces)
     {
