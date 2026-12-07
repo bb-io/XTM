@@ -2,20 +2,10 @@
 
 namespace Apps.XTM.Models.Response.Files;
 
-public class ListGeneratedFilesResponse
+public class ListGeneratedFilesResponse(GeneratedFileResponse[] files)
 {
-    public GeneratedFileResponse[] Files { get; set; }
+    public GeneratedFileResponse[] Files { get; set; } = files;
 
     [Display("Job IDs")]
     public IEnumerable<string> JobIds => Files?.Select(f => f.JobId) ?? [];
-
-    public ListGeneratedFilesResponse(GeneratedFileResponse[] files)
-    {
-        Files = files;
-    }
-
-    public ListGeneratedFilesResponse()
-    {
-        Files = [];
-    }
 }

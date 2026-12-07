@@ -31,7 +31,7 @@ using Blackbird.Applications.Sdk.Common.Files;
 
 namespace Apps.XTM.Actions;
 
-[ActionList]
+[ActionList("Files")]
 public class FileActions(InvocationContext invocationContext, IFileManagementClient fileManagementClient) : XtmInvocable(invocationContext)
 {
     private const string OnlySupportedMetadataType = "JSON";
@@ -68,8 +68,13 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
 
             if (input.ActiveWorkflowSteps?.Any() == true)
             {
-                jobs = jobs.Where(j => j.Steps.Count > 0 && j.Steps.All(s => s.Status == "IN_PROGRESS"));
-
+                jobs = jobs.Where(j =>
+                {
+                    var currentStep = j.Steps.FirstOrDefault(s => s.Status != "FINISHED");
+                    return currentStep != null &&
+                           input.ActiveWorkflowSteps.Contains(currentStep.StepReferenceName, StringComparer.OrdinalIgnoreCase);
+                });
+                
                 if (!jobs.Any())
                     return new ListGeneratedFilesResponse([]);
             }
