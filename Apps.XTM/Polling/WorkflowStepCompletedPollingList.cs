@@ -32,6 +32,38 @@ public class WorkflowStepCompletedPollingList(InvocationContext invocationContex
         PollingEventRequest<WorkflowStepCompletedMemory> request,
         [PollingEventParameter] WorkflowStepCompletedPollingRequest input)
     {
+        var (memory, results) = await PollCompletions(request, input, MaxEventsPerPoll);
+        return new()
+        {
+            Memory = memory,
+            FlyBird = results.Count > 0,
+            Result = results.Count > 0 ? results : null
+        };
+    }
+
+    [PollingEvent("On workflow steps completed (legacy polling)",
+        "Triggers once per poll with the list of all workflow steps that were completed since the previous poll. " +
+        "Unlike 'On workflow steps completed', this event does not start a separate flight for each completed step")]
+    public async Task<PollingEventResponse<WorkflowStepCompletedMemory, WorkflowStepsCompletedResponse>> OnWorkflowStepsCompletedSingleFlight(
+        PollingEventRequest<WorkflowStepCompletedMemory> request,
+        [PollingEventParameter] WorkflowStepCompletedPollingRequest input)
+    {
+        var (memory, results) = await PollCompletions(request, input, int.MaxValue);
+        return new()
+        {
+            Memory = memory,
+            FlyBird = results.Count > 0,
+            Result = results.Count > 0
+                ? new WorkflowStepsCompletedResponse { CompletedSteps = results, Count = results.Count }
+                : null
+        };
+    }
+
+    private async Task<(WorkflowStepCompletedMemory Memory, List<WorkflowStepCompletedResponse> Results)> PollCompletions(
+        PollingEventRequest<WorkflowStepCompletedMemory> request,
+        WorkflowStepCompletedPollingRequest input,
+        int maxEvents)
+    {
         if (string.IsNullOrWhiteSpace(input.WorkflowStep))
             throw new PluginMisconfigurationException("Workflow step is required.");
 
@@ -71,7 +103,7 @@ public class WorkflowStepCompletedPollingList(InvocationContext invocationContex
         {
             foreach (var pending in previousMemory.PendingCompletions)
             {
-                if (results.Count < MaxEventsPerPoll)
+                if (results.Count < maxEvents)
                     results.Add(pending);
                 else
                     memory.PendingCompletions.Add(pending);
@@ -122,7 +154,7 @@ public class WorkflowStepCompletedPollingList(InvocationContext invocationContex
                 var projectId = ParseId(project.Id);
                 if (projectId <= resumeAfter && !projectsToRetry.Contains(project.Id))
                     continue;
-                if (results.Count >= MaxEventsPerPoll)
+                if (results.Count >= maxEvents)
                 {
                     scanDeferred = true;
                     continue;
@@ -151,7 +183,7 @@ public class WorkflowStepCompletedPollingList(InvocationContext invocationContex
                                 TargetLanguage = scope == CompletionScopeDataHandler.TargetLanguage ? groupKey : null,
                                 JobIds = group.JobIds.ToArray()
                             };
-                            if (results.Count < MaxEventsPerPoll)
+                            if (results.Count < maxEvents)
                                 results.Add(completion);
                             else
                                 memory.PendingCompletions.Add(completion);
@@ -176,12 +208,7 @@ public class WorkflowStepCompletedPollingList(InvocationContext invocationContex
         memory.LastScannedProjectId = scanDeferred ? lastScannedProjectId : null;
         memory.ProjectsToRetry = projectsToRetry.ToList();
         memory.ProjectsToBaseline = projectsToBaseline.ToList();
-        return new()
-        {
-            Memory = memory,
-            FlyBird = results.Count > 0,
-            Result = results.Count > 0 ? results : null
-        };
+        return (memory, results);
     }
 
     private async Task<T> GetResponse<T>(string endpoint, string token) where T : class
