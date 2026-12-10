@@ -11,6 +11,6 @@ public class GeneratedFilesReadyPollingRequest
     public IEnumerable<string> FileIds { get; set; } = [];
 
     [Display("File scope")]
-    [StaticDataSource(typeof(FileScopeDataHandler))]
+    [DataSource(typeof(FileScopeDataHandler))]
     public string FileScope { get; set; } = string.Empty;
 }
