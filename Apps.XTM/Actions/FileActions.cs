@@ -510,11 +510,24 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
 
     [Action("Download reference files", Description = "Download reference files from a project")]
     public async Task<DownloadFilesResponse<XtmSourceFileDescription>> DownloadReferenceFiles(
-    [ActionParameter] ProjectRequest projectInput)
+        [ActionParameter] ProjectRequest projectInput)
     {
-        var endpoint = $"{ApiEndpoints.Projects}/{projectInput.ProjectId}/files/reference-materials/download";
+        string projectId = projectInput.ProjectId;
+        string endpoint = $"{ApiEndpoints.Projects}/{projectId}/files/reference-materials/download";
 
-        var response = await Client.ExecuteXtmWithJson(endpoint, Method.Get, null, Creds);
+        RestResponse response;
+
+        try
+        {
+            response = await Client.ExecuteXtmWithJson(endpoint, Method.Get, null, Creds);
+        }
+        catch (PluginApplicationException ex) when (ex.Message.Contains("404") || 
+                                                    ex.Message.Contains("NotFound", StringComparison.OrdinalIgnoreCase))
+        {
+            InvocationContext.Logger?.LogInformation($"No reference files found for project {projectId}", []);
+            return new([]);
+        }
+        
         if (response.RawBytes == null || response.RawBytes.Length == 0)
             throw new PluginMisconfigurationException("The file is empty");
 
