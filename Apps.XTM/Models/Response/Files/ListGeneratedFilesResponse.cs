@@ -8,4 +8,7 @@ public class ListGeneratedFilesResponse(GeneratedFileResponse[] files)
 
     [Display("Job IDs")]
     public IEnumerable<string> JobIds => Files?.Select(f => f.JobId) ?? [];
+
+    [Display("File IDs")]
+    public IEnumerable<string> FileIds => Files?.Select(f => f.FileId) ?? [];
 }
