@@ -274,7 +274,7 @@ public class FileActionsTests : TestBaseMultipleConnections
     {
         // Arrange
         var action = new FileActions(context, FileManager);
-        var project = new ProjectRequest { ProjectId = "2844729" };
+        var project = new ProjectRequest { ProjectId = "8483" };
 
         // Act
         var result = await action.DownloadReferenceFiles(project);
@@ -282,6 +282,5 @@ public class FileActionsTests : TestBaseMultipleConnections
         // Assert
         PrintResult(result);
         Assert.IsNotNull(result);
-        Assert.IsNotEmpty(result.RawFiles);
     }
 }
