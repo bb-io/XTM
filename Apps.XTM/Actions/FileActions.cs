@@ -46,20 +46,11 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
 
         if (input.JobIds?.Any() != true && input.FileType != "MULTI_EXCEL")
         {
-            var projectStatusEndpoint = $"{ApiEndpoints.Projects}/{project.ProjectId}/status";
-            var queryParams = new Dictionary<string, string?>();
-
-            if (input.ActiveWorkflowSteps?.Any() != true)
-                queryParams.Add("fetchLevel", "JOBS");
-            else
-            {
-                queryParams.Add("fetchLevel", "STEPS");
-                queryParams.Add("stepReferenceNames", string.Join(",", input.ActiveWorkflowSteps));
-            }
+            string fetchLevel = input.ActiveWorkflowSteps?.Any() == true ? "STEPS" : "JOBS";
 
             var projectStatusRequest = new XTMRequest(new()
             {
-                Url = Creds.Get(CredsNames.Url) + QueryHelpers.AddQueryString(projectStatusEndpoint, queryParams),
+                Url = $"{Creds.Get(CredsNames.Url)}/projects/{project.ProjectId}/status?fetchLevel={fetchLevel}",
                 Method = Method.Get,
             }, await Client.GetToken(Creds));
 
@@ -68,12 +59,8 @@ public class FileActions(InvocationContext invocationContext, IFileManagementCli
 
             if (input.ActiveWorkflowSteps?.Any() == true)
             {
-                jobs = jobs.Where(j =>
-                {
-                    var currentStep = j.Steps.FirstOrDefault(s => s.Status != "FINISHED");
-                    return currentStep != null &&
-                           input.ActiveWorkflowSteps.Contains(currentStep.StepReferenceName, StringComparer.OrdinalIgnoreCase);
-                });
+                var selectedSteps = input.ActiveWorkflowSteps.Select(s => s.Trim()).ToArray();
+                jobs = jobs.Where(j => j.Steps.FirstOrDefault(s => s.Status != "FINISHED")?.MatchesAny(selectedSteps) == true);
                 
                 if (!jobs.Any())
                     return new ListGeneratedFilesResponse([]);
