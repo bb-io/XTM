@@ -76,4 +76,10 @@ public class ProjectDetailedStatusWorkflowStep
 
     [JsonProperty("status")]
     public string Status { get; set; }
+    
+    public bool MatchesAny(IEnumerable<string> names)
+    {
+        var namesToCheck = new[] { StepReferenceName, WorkflowStepName, DisplayStepName };
+        return names.Any(n => namesToCheck.Any(x => string.Equals(x?.Trim(), n, StringComparison.OrdinalIgnoreCase)));
+    }
 }
