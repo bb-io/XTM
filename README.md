@@ -151,6 +151,17 @@ Before you can connect you need to make sure that:
     - **Translation type**: Set the translation type for the uploaded file.
     - **Metadata in JSON format**: Attach metadata to the uploaded file.
     - **Reanalyse project**: Choose whether to reanalyze the project after upload. Defaults to **No** (`NO`).
+- **Upload multiple interoperable files** Convert multiple files supported by Blackbird filters to XLIFF 2.1 and upload them to XTM in a single batch request with per-file target language and workflow ID settings. Units in selected states receive temporary `translate="no"` exclusions, so XTM processes only the remaining segments. Original exclusions and interoperability metadata are preserved. Files with no remaining translatable segments are prepared and returned with `Uploaded = false`, and skipped from the XTM upload.
+    Positional inputs:
+    - **Files**: Source files to convert and upload.
+    - **Target languages**: One target language per file, matched by position.
+    - **Workflow IDs**: Optional workflow ID per file, matched by position.
+    Advanced settings (applied to the whole batch):
+    - **Exclude segments with states**: Select the segment states to exclude from translation. Defaults to **Final**.
+    - **Upload type**: **Match names** (`MATCH_NAMES`, default) replaces an existing source file with the same name. **No match** (`NO_MATCH`) adds a new file and renames it if the name already exists.
+    - **Tag IDs**: Apply tags to all uploaded files.
+    - **Metadata in JSON format**: Attach JSON metadata to all uploaded files.
+    - **Reanalyse project**: Choose whether to reanalyze the project after upload. Defaults to **No** (`NO`).
 - **Copy segment statuses to translation file** Copy segment statuses from a reviewed full interoperable XLIFF (**Target file**) into the mapped offline XLIFF (**Translation file**) returned by **Download translated interoperable file**. Returns the updated translation file without uploading it. Preserves translations, native XTM IDs, inline tags, and metadata. Matches by original file/unit/segment references; segments without IDs use their original position within the unit. Split XTM segments receive the original segment's status. Extra full-file strings are allowed; missing or ambiguous references and unsupported states cause an error. Missing status removes the offline target's `state`; `initial` becomes `new`, `translated` stays `translated`, `reviewed` becomes `signed-off`, and `final` stays `final`.
 - **Upload reference file** Upload a reference file to a project.
     Advanced settings:
