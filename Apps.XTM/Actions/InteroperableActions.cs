@@ -1,11 +1,13 @@
 using Apps.XTM.Constants;
 using Apps.XTM.DataSourceHandlers.EnumHandlers;
+using Apps.XTM.Extensions;
 using Apps.XTM.Invocables;
 using Apps.XTM.Models.Request.Files;
 using Apps.XTM.Models.Request.Projects;
 using Apps.XTM.Models.Response.Files;
 using Apps.XTM.Models.Response.Projects;
 using Apps.XTM.Models.Response.Workflows;
+using Apps.XTM.RestUtilities;
 using Apps.XTM.Utils;
 using Apps.XTM.Webhooks.Models.Response;
 using Blackbird.Applications.Sdk.Common;
@@ -48,14 +50,12 @@ public class InteroperableActions(InvocationContext invocationContext, IFileMana
         if (input.File is null || string.IsNullOrWhiteSpace(project.ProjectId))
             throw new PluginMisconfigurationException("Provide a source file and project ID.");
 
-        var fileName = input.Name?.Trim() ?? input.File.Name?.Trim();
+        var sourceName = input.Name?.Trim() ?? input.File.Name?.Trim();
 
-        if (string.IsNullOrWhiteSpace(fileName))
+        if (string.IsNullOrWhiteSpace(sourceName))
             throw new PluginMisconfigurationException("Provide a name for the source file.");
 
-        var sourceName = fileName;
-        if (!new[] { ".xlf", ".xliff" }.Contains(Path.GetExtension(fileName), StringComparer.OrdinalIgnoreCase))
-            fileName += ".xlf";
+        var fileName = NormalizeInteroperableFileName(sourceName);
 
         await using var fileStream = await fileManagementClient.DownloadAsync(input.File);
         var sourceBytes = await fileStream.GetByteData();
@@ -90,6 +90,219 @@ public class InteroperableActions(InvocationContext invocationContext, IFileMana
             SegmentsLeft = prepared.SegmentsLeft,
             ApproximateWordCount = prepared.ApproximateWordCount,
         };
+    }
+
+    [Action("Upload multiple interoperable files", Description = "Convert multiple files to XLIFF 2.1 and upload them as source files in a batch, excluding segments in selected states from translation")]
+    public async Task<UploadMultipleInteroperableFilesResponse> UploadMultipleInteroperableFiles(
+        [ActionParameter] ProjectRequest project,
+        [ActionParameter] UploadMultipleInteroperableFilesRequest input)
+    {
+        if (project is null || string.IsNullOrWhiteSpace(project.ProjectId))
+            throw new PluginMisconfigurationException("Provide a project ID.");
+
+        if (input is null || input.Files is not { Count: > 0 })
+            throw new PluginMisconfigurationException("Provide at least one source file.");
+
+        if (input.TargetLanguages is null || input.TargetLanguages.Count != input.Files.Count)
+            throw new PluginMisconfigurationException("The 'Target languages' input corresponds to the 'Files' input and must have the same length");
+
+        if (input.WorkflowIds is not null && input.WorkflowIds.Count != input.Files.Count)
+            throw new PluginMisconfigurationException("The 'Workflow IDs' input corresponds to the 'Files' input and must have the same length");
+
+        var matchType = string.IsNullOrWhiteSpace(input.MatchType) ? "MATCH_NAMES" : input.MatchType.Trim();
+        if (matchType is not ("MATCH_NAMES" or "NO_MATCH"))
+            throw new PluginMisconfigurationException("Upload type must be MATCH_NAMES or NO_MATCH.");
+
+        var reanalyseProject = string.IsNullOrWhiteSpace(input.ReanalyseProject) ? "NO" : input.ReanalyseProject.Trim();
+        if (reanalyseProject is not ("YES" or "NO"))
+            throw new PluginMisconfigurationException("Reanalyse project must be YES or NO.");
+
+        var filePlans = new List<(FileReference File, string TrimmedName, string UploadFileName, string TargetLanguage, string? WorkflowId)>(input.Files.Count);
+        var uniqueNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < input.Files.Count; i++)
+        {
+            var file = input.Files[i];
+            if (file is null || string.IsNullOrWhiteSpace(file.Name))
+                throw new PluginMisconfigurationException("Provide a name for each source file.");
+
+            if (string.IsNullOrWhiteSpace(input.TargetLanguages[i]))
+                throw new PluginMisconfigurationException("Each entry in 'Target languages' must be a non-empty language code.");
+
+            var trimmedName = file.Name.Trim();
+            var uploadFileName = NormalizeInteroperableFileName(trimmedName);
+            if (!uniqueNames.Add(uploadFileName))
+                throw new PluginMisconfigurationException("Each file in the 'Files' input must have a unique name.");
+
+            var targetLanguage = input.TargetLanguages[i].Trim();
+            var workflowId = string.IsNullOrWhiteSpace(input.WorkflowIds?[i]) ? null : input.WorkflowIds![i].Trim();
+            filePlans.Add((file, trimmedName, uploadFileName, targetLanguage, workflowId));
+        }
+
+        var projectDetails = await Client.ExecuteXtmWithJson<FullProject>(
+            $"{ApiEndpoints.Projects}/{project.ProjectId}", Method.Get, null, Creds);
+
+        var fileResults = new List<UploadedInteroperableFileResponse>(filePlans.Count);
+        var preparedFiles = new List<FileReference>(filePlans.Count);
+        var filesToUpload = new List<(byte[] Content, string FileName, string TargetLanguage, string? WorkflowId)>(filePlans.Count);
+
+        foreach (var plan in filePlans)
+        {
+            await using var fileStream = await fileManagementClient.DownloadAsync(plan.File);
+            var sourceBytes = await fileStream.GetByteData();
+
+            PreparedSourceXliff prepared;
+            try
+            {
+                prepared = XliffSourceSelection.Prepare(
+                    sourceBytes,
+                    input.ExcludeSegmentStates,
+                    plan.File.Name ?? plan.TrimmedName,
+                    plan.File.ContentType,
+                    projectDetails.SourceLanguage);
+            }
+            catch (PluginMisconfigurationException ex)
+            {
+                throw new PluginMisconfigurationException($"Failed to prepare '{plan.TrimmedName}': {ex.Message}");
+            }
+
+            await using var stream = new MemoryStream(prepared.Content);
+            var preparedFile = await fileManagementClient.UploadAsync(stream, "application/xliff+xml", plan.UploadFileName);
+            preparedFiles.Add(preparedFile);
+
+            var shouldUpload = prepared.SegmentsLeft > 0;
+            if (shouldUpload)
+                filesToUpload.Add((prepared.Content, plan.UploadFileName, plan.TargetLanguage, plan.WorkflowId));
+
+            fileResults.Add(new UploadedInteroperableFileResponse
+            {
+                Name = plan.UploadFileName,
+                TargetLanguage = plan.TargetLanguage,
+                WorkflowId = plan.WorkflowId,
+                File = preparedFile,
+                Uploaded = shouldUpload,
+                SegmentsExcluded = prepared.SegmentsExcluded,
+                SegmentsTotal = prepared.SegmentsTotal,
+                SegmentsLeft = prepared.SegmentsLeft,
+                ApproximateWordCount = prepared.ApproximateWordCount,
+            });
+        }
+
+        CreateProjectResponse? upload = null;
+        if (filesToUpload.Count > 0)
+        {
+            var token = await Client.GetToken(Creds);
+            var request = new XTMRequest(new()
+            {
+                Url = Creds.Get(CredsNames.Url) + $"{ApiEndpoints.Projects}/{project.ProjectId}/files/sources/upload",
+                Method = Method.Post
+            }, token)
+            {
+                AlwaysMultipartFormData = true
+            };
+
+            request.AddQueryParameter("matchType", matchType);
+            request.AddQueryParameter("reanalyseProject", reanalyseProject);
+
+            var tags = input.TagIds?
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim())
+                .ToArray();
+
+            for (int i = 0; i < filesToUpload.Count; i++)
+            {
+                var item = filesToUpload[i];
+                var prefix = $"files[{i}]";
+
+                request.AddFile($"{prefix}.file", item.Content, item.FileName);
+                request.AddParameter($"{prefix}.name", item.FileName);
+                request.AddParameter($"{prefix}.targetLanguagesV2[0].code", item.TargetLanguage);
+                request.AddParameter($"{prefix}.translationType", "TRANSLATE");
+
+                if (!string.IsNullOrWhiteSpace(item.WorkflowId))
+                    request.AddParameter($"{prefix}.targetLanguagesV2[0].workflowId", item.WorkflowId);
+
+                if (tags is { Length: > 0 })
+                {
+                    for (int j = 0; j < tags.Length; j++)
+                        request.AddParameter($"{prefix}.tagIds[{j}]", tags[j]);
+                }
+
+                if (!string.IsNullOrWhiteSpace(input.Metadata))
+                {
+                    request.AddParameter($"{prefix}.metadata", input.Metadata);
+                    request.AddParameter($"{prefix}.metadataType", "JSON");
+                }
+            }
+
+            try
+            {
+                upload = await Client.ExecuteXtm<CreateProjectResponse>(request);
+            }
+            catch (Exception e) when (e.Message.Contains("Please wait for analysis"))
+            {
+                throw new PluginMisconfigurationException("File cannot be uploaded because the project is under analysis. Consider using a Checkpoint, set the reanalyze project optional input to false or add retries in the error handling tab");
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                throw new PluginApplicationException(e.Message);
+            }
+        }
+
+        var aggregatedJobs = new List<Models.Response.JobResponse>();
+        var seenJobIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var result in fileResults)
+        {
+            if (!result.Uploaded)
+                continue;
+
+            var matchedJobs = MatchUploadedJobs(upload?.Jobs, result.Name, result.TargetLanguage);
+            result.Jobs = matchedJobs;
+
+            foreach (var job in matchedJobs)
+            {
+                if (string.IsNullOrWhiteSpace(job.JobId) || seenJobIds.Add(job.JobId))
+                    aggregatedJobs.Add(job);
+            }
+        }
+
+        return new UploadMultipleInteroperableFilesResponse
+        {
+            Name = upload?.Name ?? projectDetails.Name ?? string.Empty,
+            ProjectId = upload?.ProjectId ?? project.ProjectId,
+            Jobs = [.. aggregatedJobs],
+            PreparedFiles = preparedFiles,
+            Files = fileResults,
+            UploadedFilesCount = fileResults.Count(x => x.Uploaded),
+            SkippedFilesCount = fileResults.Count(x => !x.Uploaded),
+            SegmentsExcluded = fileResults.Sum(x => x.SegmentsExcluded),
+            SegmentsTotal = fileResults.Sum(x => x.SegmentsTotal),
+            SegmentsLeft = fileResults.Sum(x => x.SegmentsLeft),
+            ApproximateWordCount = fileResults.Sum(x => x.ApproximateWordCount),
+        };
+    }
+
+    private static string NormalizeInteroperableFileName(string name)
+    {
+        var trimmed = name.Trim();
+        return new[] { ".xlf", ".xliff" }.Contains(Path.GetExtension(trimmed), StringComparer.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed + ".xlf";
+    }
+
+    private static Models.Response.JobResponse[] MatchUploadedJobs(Models.Response.JobResponse[]? allJobs, string fileName, string targetLanguage)
+    {
+        if (allJobs is not { Length: > 0 })
+            return [];
+
+        var byFileName = allJobs
+            .Where(x => string.Equals(x.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (byFileName.Any(x => !string.IsNullOrWhiteSpace(x.TargetLanguage)))
+            byFileName = byFileName.Where(x => string.Equals(x.TargetLanguage, targetLanguage, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        return byFileName;
     }
 
     [Action("Download translated interoperable file", Description = "Generate and download full translated interoperable content with provenance and a mapped XTM translation XLIFF, restoring excluded segments in the full file")]
